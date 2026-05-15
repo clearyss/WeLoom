@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -78,6 +79,13 @@ MEMORY_AGENT_TOOL_ROLE_MAX_CHARS = env_int("WELOOM_MEMORY_AGENT_TOOL_ROLE_MAX_CH
 MEMORY_AGENT_CONTACT_ARG_MAX_CHARS = env_int("WELOOM_MEMORY_AGENT_CONTACT_ARG_MAX_CHARS", 120, minimum=1)
 MEMORY_AGENT_PLANNER_PAYLOAD_MAX_CHARS = env_int("WELOOM_MEMORY_AGENT_PLANNER_PAYLOAD_MAX_CHARS", 6000, minimum=1)
 MEMORY_AGENT_EXPANDED_QUERY_MAX_CHARS = env_int("WELOOM_MEMORY_AGENT_EXPANDED_QUERY_MAX_CHARS", 180, minimum=1)
+MEMORY_AGENT_SALIENT_QUERY_LIMIT = env_int("WELOOM_MEMORY_AGENT_SALIENT_QUERY_LIMIT", 6, minimum=1)
+
+SALIENT_QUERY_SPLIT_RE = re.compile(r"[\s，。,.!！?？；;：:、/\\()\[\]【】]+|以及|或者|还是|和|与|跟|同|及")
+SALIENT_QUERY_PREFIX_RE = re.compile(r"^(?:你|我|他|她|它|对方|与|和|跟|同|及|对|给|把|被|关于|有关|如果|假如)+")
+SALIENT_QUERY_SUFFIX_RE = re.compile(
+    r"(?:会不会|有没有|是不是|后悔|遗憾|分别|分开|断了|断开|断联|安全感|在乎|舍不得|难过|关系|吗|呢|吧|呀|啊|么|嘛|的|了)+$"
+)
 
 @dataclass(frozen=True)
 class TraceStep:
@@ -192,15 +200,24 @@ class MemorySearchAgent:
                     )
             self.context.mode = "model-tools"
         except Exception as exc:
-            self.context.trace.append(
-                TraceStep(
-                    round_index=0,
-                    tool="model_tool_loop",
-                    query=user_text,
-                    hit_count=0,
-                    note=f"模型工具调用不可用，已回退本地多轮检索：{type(exc).__name__}",
-                )
+            self._handle_model_tool_error(user_text, exc)
+
+    def _handle_model_tool_error(self, user_text: str, exc: Exception) -> None:
+        reason = type(exc).__name__
+        if self.context.trace:
+            self.context.mode = "model-tools-partial"
+            if not self.context.planner_notes:
+                self.context.planner_notes = f"模型工具规划未完成，已保留已完成检索并继续后续流程：{reason}"
+            return
+        self.context.trace.append(
+            TraceStep(
+                round_index=0,
+                tool="model_tool_loop",
+                query=user_text,
+                hit_count=0,
+                note=f"模型工具规划未完成，已切换本地多轮检索：{reason}",
             )
+        )
 
     def _run_local_expansion(self, user_text: str, intent: QueryFeatures) -> None:
         queries = build_expanded_queries(user_text)
@@ -222,11 +239,8 @@ class MemorySearchAgent:
             for query in queries[:MEMORY_AGENT_CONTACT_QUERY_COUNT]:
                 self._execute_tool("search_contacts", {"query": query, "limit": MEMORY_AGENT_CONTACT_SEARCH_LIMIT}, round_index)
                 round_index += 1
-            contact_queries = related_contact_queries(
-                self.context.contacts,
-                [user_text] if self.context.contacts else queries[:3],
-                user_text,
-            )
+            fallback_queries = queries[:MEMORY_AGENT_CONTACT_RELATED_QUERY_COUNT] if self.context.contacts else queries[:3]
+            contact_queries = related_contact_queries(self.context.contacts, fallback_queries, user_text)
             for index, query in enumerate(contact_queries[:MEMORY_AGENT_CONTACT_RELATED_QUERY_COUNT]):
                 report_query = f"{query} 是谁 关系" if not analyze_query(query).is_contact_query else query
                 self._execute_tool("search_reports", {"query": report_query, "limit": MEMORY_AGENT_CONTACT_REPORT_LIMIT}, round_index)
@@ -459,6 +473,10 @@ def parse_tool_call(call: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
 
 def build_expanded_queries(user_text: str) -> list[str]:
     out = [normalize_text(user_text, max_chars=MEMORY_AGENT_EXPANDED_QUERY_MAX_CHARS)]
+    salient_terms = extract_salient_query_terms(user_text)
+    if salient_terms:
+        out.append(" ".join(salient_terms))
+        out.extend(salient_terms)
     terms = list(extract_terms(user_text, limit=MEMORY_AGENT_EXPANDED_TERM_LIMIT).keys())
     for size in (4, 3, 2):
         combo = " ".join(terms[:size])
@@ -472,3 +490,17 @@ def build_expanded_queries(user_text: str) -> list[str]:
         if item and item not in unique:
             unique.append(item)
     return unique
+
+
+def extract_salient_query_terms(user_text: str, limit: int = MEMORY_AGENT_SALIENT_QUERY_LIMIT) -> list[str]:
+    normalized = normalize_text(user_text, max_chars=MEMORY_AGENT_EXPANDED_QUERY_MAX_CHARS)
+    out: list[str] = []
+    for part in SALIENT_QUERY_SPLIT_RE.split(normalized):
+        value = SALIENT_QUERY_PREFIX_RE.sub("", part)
+        value = SALIENT_QUERY_SUFFIX_RE.sub("", value)
+        value = normalize_text(value, max_chars=16)
+        if 2 <= len(value) <= 10 and value not in out:
+            out.append(value)
+            if len(out) >= limit:
+                break
+    return out

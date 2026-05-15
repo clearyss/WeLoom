@@ -87,9 +87,11 @@ def analyze_query(query: str) -> QueryFeatures:
     focus = compact_query(original)
     terms = tuple(split_query_terms(original, limit=env_int("WELOOM_RANKING_ANALYZE_TERM_LIMIT", 14, minimum=1)))
     style = bool(re.search(r"说话风格|语气|口头禅|口癖|怎么说话|像我|模仿|回复风格|本人表达", original))
-    contact = bool(re.search(r"是谁|什么关系|好友|朋友|联系人|会话|备注|昵称|认识|和我", original))
+    relationship_emotion = bool(re.search(r"后悔|遗憾|分别|分开|断了|断联|安全感|在乎|舍不得|难过", original))
+    relationship_target = bool(re.search(r"(?:和|与|跟|同).{1,32}(?:后悔|遗憾|分别|分开|断了|断联|安全感|在乎|舍不得|难过)", original))
+    contact = bool(re.search(r"是谁|什么关系|好友|朋友|联系人|会话|备注|昵称|认识|和我", original)) or relationship_target
     self_query = bool(re.search(r"我(?:喜欢|讨厌|叫|是|在|住|想|要|会|不会|以前|之前|最近|性格|习惯|口头禅|风格)", original))
-    memory = bool(re.search(r"记得|聊过|说过|发生|当时|以前|之前|最近|什么时候|为什么|怎么回事|有没有", original))
+    memory = bool(re.search(r"记得|聊过|说过|发生|当时|以前|之前|最近|什么时候|为什么|怎么回事|有没有", original)) or relationship_emotion
     realtime = bool(
         re.search(
             r"(你)?(现在)?在?干嘛|干嘛呢|忙吗|忙不忙|睡了吗|醒了吗|起床了吗|吃了吗|吃饭了吗|到哪了|到家了吗|"
