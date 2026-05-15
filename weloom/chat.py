@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -55,6 +56,14 @@ class ChatReply:
 
 
 @dataclass
+class PreparedChatRequest:
+    user_text: str
+    messages: list[dict[str, Any]]
+    memory: MemoryContext
+    max_tokens: int
+
+
+@dataclass
 class ChatRuntime:
     conn: sqlite3.Connection
     profile_path: Path
@@ -75,9 +84,45 @@ class ChatRuntime:
     def reply(self, user_text: str) -> str:
         return self.reply_with_trace(user_text).content
 
-    def reply_with_trace(self, user_text: str) -> ChatReply:
+    def reply_with_trace(
+        self,
+        user_text: str,
+        on_delta: Callable[[str], None] | None = None,
+        on_reasoning: Callable[[], None] | None = None,
+        on_status: Callable[[str], None] | None = None,
+    ) -> ChatReply:
+        request = self.prepare_reply(user_text, on_status=on_status)
+        emit_status(on_status, "调用模型生成回复")
+        client = ChatCompletionClient(self.api_config)
+        if on_delta is not None:
+            result = client.stream_complete(
+                request.messages,
+                temperature=CHAT_TEMPERATURE,
+                max_tokens=request.max_tokens,
+                top_p=CHAT_TOP_P,
+                on_delta=on_delta,
+                on_reasoning=on_reasoning,
+            )
+        else:
+            result = client.complete(
+                request.messages,
+                temperature=CHAT_TEMPERATURE,
+                max_tokens=request.max_tokens,
+                top_p=CHAT_TOP_P,
+            )
+        answer = sanitize_final_reply(result.content)
+        self.record_exchange(request.user_text, answer)
+        return ChatReply(content=answer, trace=request.memory.trace_payload(), mode=request.memory.mode)
+
+    def prepare_reply(
+        self,
+        user_text: str,
+        on_status: Callable[[str], None] | None = None,
+    ) -> PreparedChatRequest:
         user_text = normalize_text(user_text, max_chars=CHAT_INPUT_MAX_CHARS)
+        emit_status(on_status, "加载人格画像")
         profile = self.load_or_create_profile()
+        emit_status(on_status, "检索长期记忆")
         memory = MemorySearchAgent(
             self.conn,
             self.api_config,
@@ -86,6 +131,7 @@ class ChatRuntime:
         ).gather(user_text, profile, self.history)
         if not memory.retrieved and not memory.examples and not memory.contacts and not memory.report_context:
             memory = fallback_memory_context(self.conn, self.reports_dir, user_text)
+        emit_status(on_status, "组装对话上下文")
         messages = build_messages(
             profile,
             user_text,
@@ -98,18 +144,22 @@ class ChatRuntime:
             memory.planner_notes,
             self.owner_name,
         )
-        client = ChatCompletionClient(self.api_config)
-        result = client.complete(
-            messages,
-            temperature=CHAT_TEMPERATURE,
+        return PreparedChatRequest(
+            user_text=user_text,
+            messages=messages,
+            memory=memory,
             max_tokens=completion_token_budget(user_text),
-            top_p=CHAT_TOP_P,
         )
-        answer = sanitize_final_reply(result.content)
+
+    def record_exchange(self, user_text: str, answer: str) -> None:
         self.history.append({"role": "user", "content": user_text})
         self.history.append({"role": "assistant", "content": answer})
         self.history = self.history[-CHAT_HISTORY_MAX_MESSAGES:] if CHAT_HISTORY_MAX_MESSAGES else []
-        return ChatReply(content=answer, trace=memory.trace_payload(), mode=memory.mode)
+
+
+def emit_status(callback: Callable[[str], None] | None, message: str) -> None:
+    if callback is not None:
+        callback(message)
 
 
 def build_messages(

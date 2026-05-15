@@ -7,8 +7,8 @@ import sys
 from contextlib import closing
 from pathlib import Path
 
-from .chat import ChatRuntime
 from .cleaning import rebuild_cleaned_messages
+from .cli_chat import cmd_chat
 from .config import ConfigError, env_float, env_int, load_ai_config, load_app_config
 from .contacts import mask_sensitive_text, search_contacts, volume_label
 from .database import connect, init_db
@@ -124,9 +124,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_chat.add_argument("--reports-dir", default=defaults.reports_dir, help="长期报告目录；为空则禁用报告注入")
     p_chat.add_argument("--env-file", default=defaults.env_file, help="环境变量文件")
     p_chat.add_argument("--once", help="只发送一次输入并返回")
-    p_chat.add_argument("--show-trace", action="store_true", default=defaults.chat_show_trace, help="显示公开检索轨迹（不是隐藏推理链）")
-    p_chat.add_argument("--disable-tool-calls", action="store_true", default=defaults.chat_disable_tool_calls, help="禁用模型工具调用，仅使用本地扩展检索")
-    p_chat.add_argument("--max-tool-rounds", type=int, default=defaults.chat_max_tool_rounds, help="本次聊天最大模型工具调用轮数")
+    p_chat.add_argument("--show-trace", action="store_true", default=None, help="显示公开检索轨迹（不是隐藏推理链）")
+    p_chat.add_argument("--disable-tool-calls", action="store_true", default=None, help="禁用模型工具调用，仅使用本地扩展检索")
+    p_chat.add_argument("--max-tool-rounds", type=int, default=None, help="本次聊天最大模型工具调用轮数")
+    p_chat.add_argument("--stream", dest="stream", action="store_true", default=None, help="启用最终回复流式输出")
+    p_chat.add_argument("--no-stream", dest="stream", action="store_false", help="关闭最终回复流式输出")
+    p_chat.add_argument("--plain", action="store_true", help="禁用聊天横幅、颜色和状态提示")
     p_chat.set_defaults(func=cmd_chat)
 
     p_inspect = sub.add_parser("inspect", help="查看统计信息，不输出聊天原文")
@@ -306,51 +309,6 @@ def cmd_export(args) -> int:
             min_quality=args.min_quality,
         )
     print(f"导出完成：读取 {stats.rows_seen}，写入 {stats.rows_written}，文件 {stats.output_path}")
-    return 0
-
-
-def cmd_chat(args) -> int:
-    with closing(open_db(args)) as conn:
-        api_config = load_ai_config(Path(args.env_file), require_key=True)
-        if args.disable_tool_calls or args.max_tool_rounds is not None:
-            api_config = type(api_config)(
-                **{
-                    **api_config.__dict__,
-                    "enable_tool_calls": not args.disable_tool_calls,
-                    "max_tool_rounds": args.max_tool_rounds if args.max_tool_rounds is not None else api_config.max_tool_rounds,
-                }
-            )
-        runtime = ChatRuntime(
-            conn=conn,
-            profile_path=Path(args.profile),
-            api_config=api_config,
-            owner_name=args.owner_name,
-            reports_dir=Path(args.reports_dir) if args.reports_dir else None,
-        )
-        if args.once:
-            reply = runtime.reply_with_trace(args.once)
-            if args.show_trace:
-                print(json.dumps({"mode": reply.mode, "trace": reply.trace}, ensure_ascii=False, indent=2), file=sys.stderr)
-            print(reply.content)
-            return 0
-        print("已进入聊天模式。输入 /exit 退出，/help 查看命令。")
-        while True:
-            text = input("你> ").strip()
-            if not text:
-                continue
-            if text in {"/exit", "/quit"}:
-                break
-            if text == "/help":
-                print("命令：/exit 退出；/trace 开关公开检索轨迹；其他内容会调用外部模型生成回复。")
-                continue
-            if text == "/trace":
-                args.show_trace = not args.show_trace
-                print(f"公开检索轨迹：{'开启' if args.show_trace else '关闭'}")
-                continue
-            reply = runtime.reply_with_trace(text)
-            if args.show_trace:
-                print(json.dumps({"mode": reply.mode, "trace": reply.trace}, ensure_ascii=False, indent=2))
-            print(f"星渊清梦> {reply.content}")
     return 0
 
 

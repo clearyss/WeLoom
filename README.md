@@ -420,6 +420,14 @@ python -m weloom report-doctor
 python -m weloom chat
 ```
 
+启用最终回复流式输出：
+
+```powershell
+python -m weloom chat --stream
+```
+
+流式输出会默认隐藏模型 `reasoning_content` / 思考增量，仅显示 `【思考中...】` 提示，避免把思考过程混入最终正文。
+
 单次请求：
 
 ```powershell
@@ -438,7 +446,7 @@ python -m weloom chat --once "小林是谁？我和他是什么关系？" --show
 | `distill --use-api` | 是 | 使用 API 增强画像蒸馏。 |
 | `analyze --dry-run` | 否 | 估算长期报告任务数量，不调用 API。 |
 | `analyze` | 是 | 生成联系人报告、主报告、人物档案和报告索引。 |
-| `chat` | 是 | 进入人格聊天。 |
+| `chat` | 是 | 进入人格聊天，支持 `--stream` 与交互内 `/stream` 切换最终回复流式输出。 |
 | `query` | 否 | 调试本地消息、回复样本、联系人、报告检索。 |
 | `export` | 否 | 导出回复蒸馏 JSONL。 |
 | `inspect` | 否 | 输出数据库统计，不输出聊天原文。 |
@@ -455,6 +463,8 @@ python -m weloom index --skip-reports
 python -m weloom distill --out storage/profile.json
 python -m weloom analyze --concurrency 4 --rpm-limit 80 --request-jitter 0.3
 python -m weloom chat --disable-tool-calls --max-tool-rounds 0
+python -m weloom chat --stream
+python -m weloom chat --once "今天聊点什么？" --stream
 ```
 
 ## 输出资产
@@ -580,8 +590,8 @@ python -m weloom chat --disable-tool-calls --max-tool-rounds 0
 `.env.example` 已覆盖当前源码中的全部配置入口：
 
 ```text
-source env vars:       316
-.env.example entries:  316
+source env vars:       318
+.env.example entries:  318
 missing entries:       0
 extra entries:         0
 ```
@@ -612,6 +622,7 @@ extra entries:         0
 | FTS 行为不可用 | 当前 SQLite 未启用 FTS5 | 仍可使用词项和 LIKE fallback；如需 FTS5，换支持 FTS5 的 Python/SQLite。 |
 | `report-doctor` 缺少 `report_index.json` | 尚未正式运行 `analyze` | 先运行 `analyze`。 |
 | 聊天结果太像资料摘要 | 检索上下文过多或提示词约束不够 | 调低报告注入预算，或自定义 `chat.system`。 |
+| 想切换聊天流式输出 | 当前命令或环境未启用流式 | 使用 `python -m weloom chat --stream`，交互中输入 `/stream on`；关闭用 `--no-stream` 或 `/stream off`。 |
 | 报告生成太慢 | 会话多、分块大、API 慢 | 调整 `--concurrency`、`--rpm-limit`、`WELOOM_REPORT_TARGET_CHARS`。 |
 
 

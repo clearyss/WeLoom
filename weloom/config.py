@@ -85,6 +85,7 @@ class AppConfig:
     chat_show_trace: bool = False
     chat_disable_tool_calls: bool = False
     chat_max_tool_rounds: int | None = None
+    chat_stream: bool = False
 
 
 def load_dotenv(path: Path) -> dict[str, str]:
@@ -243,6 +244,7 @@ def load_app_config(env_file: Path | None = None) -> AppConfig:
         chat_show_trace=get_bool("WELOOM_CHAT_SHOW_TRACE", False),
         chat_disable_tool_calls=get_bool("WELOOM_CHAT_DISABLE_TOOL_CALLS", False),
         chat_max_tool_rounds=env_optional_int("WELOOM_CHAT_MAX_TOOL_ROUNDS", None, env_file),
+        chat_stream=get_bool("WELOOM_CHAT_STREAM", False),
     )
 
 
